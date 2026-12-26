@@ -29,7 +29,9 @@ from homeassistant.components.snmp.const import (
     CONF_BASEOID,
     CONF_COMMUNITY,
     CONF_PRIV_KEY,
+    DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_TIMEOUT,
     DOMAIN,
 )
 from homeassistant.components.snmp.coordinator import MAX_CONSECUTIVE_FAILURES
@@ -199,7 +201,7 @@ async def test_yaml_device_tracker_unreachable_host(
             side_effect=PySnmpError("no ipv4"),
         ),
         patch(
-            "homeassistant.components.snmp.device_tracker.Udp6TransportTarget",
+            "homeassistant.components.snmp.device_tracker.Udp6TransportTarget.create",
             side_effect=PySnmpError("no ipv6"),
         ),
     ):
@@ -211,6 +213,44 @@ async def test_yaml_device_tracker_unreachable_host(
         issue_registry.async_get_issue(DOMAIN, "deprecated_yaml_device_tracker")
         is not None
     )
+
+
+async def test_yaml_device_tracker_ipv6_fallback(
+    hass: HomeAssistant,
+    tmp_path: Path,
+) -> None:
+    """Test that the YAML device tracker falls back to IPv6."""
+    hass.config.config_dir = str(tmp_path)
+    mac_bytes = binascii.unhexlify("001122334455")
+
+    async def mock_walk(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        yield None, None, None, [(Mock(), OctetString(mac_bytes))]
+
+    with (
+        patch(
+            "homeassistant.components.snmp.device_tracker.UdpTransportTarget.create",
+            side_effect=PySnmpError("no ipv4"),
+        ),
+        patch(
+            "homeassistant.components.snmp.device_tracker.Udp6TransportTarget.create",
+            return_value=Mock(),
+        ) as mock_create6,
+        patch(
+            "homeassistant.components.snmp.device_tracker.bulk_walk_cmd",
+            side_effect=mock_walk,
+        ),
+    ):
+        assert await async_setup_component(
+            hass, DEVICE_TRACKER_DOMAIN, _yaml_config(**{CONF_HOST: "2001:db8::1"})
+        )
+        await hass.async_block_till_done()
+
+    mock_create6.assert_awaited_once_with(
+        ("2001:db8::1", DEFAULT_PORT), timeout=DEFAULT_TIMEOUT
+    )
+    state = hass.states.get("device_tracker.00_11_22_33_44_55")
+    assert state is not None
+    assert state.state == STATE_HOME
 
 
 def _error_status() -> Mock:

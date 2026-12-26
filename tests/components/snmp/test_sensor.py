@@ -1,11 +1,13 @@
 """Tests for SNMP sensor platform setup behaviour."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+from pysnmp.error import PySnmpError
 from pysnmp.proto.rfc1902 import Integer32
 from pytest_homeassistant.common import async_fire_time_changed
 
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
+from homeassistant.components.snmp.const import DEFAULT_PORT, DEFAULT_TIMEOUT
 from homeassistant.components.snmp.sensor import SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
@@ -30,6 +32,30 @@ async def test_setup_fetches_once(hass: HomeAssistant) -> None:
 
     assert hass.states.get("sensor.snmp").state == "13"
     assert get_cmd.call_count == 1
+
+
+async def test_setup_ipv6_fallback(hass: HomeAssistant) -> None:
+    """Test setup falls back to IPv6 when IPv4 resolution fails."""
+    get_cmd = AsyncMock(return_value=(None, None, None, [[Integer32(13)]]))
+
+    with (
+        patch(
+            "homeassistant.components.snmp.sensor.UdpTransportTarget.create",
+            side_effect=PySnmpError("no ipv4"),
+        ),
+        patch(
+            "homeassistant.components.snmp.sensor.Udp6TransportTarget.create",
+            return_value=Mock(),
+        ) as mock_create6,
+        patch("homeassistant.components.snmp.sensor.get_cmd", get_cmd),
+    ):
+        assert await async_setup_component(hass, SENSOR_DOMAIN, CONFIG)
+        await hass.async_block_till_done()
+
+    mock_create6.assert_awaited_once_with(
+        ("192.168.1.32", DEFAULT_PORT), timeout=DEFAULT_TIMEOUT
+    )
+    assert hass.states.get("sensor.snmp").state == "13"
 
 
 async def test_entity_recovers_when_device_unreachable(hass: HomeAssistant) -> None:
